@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Void Hunter</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090514;
+      color: #f3f0ff;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+    .hud {
+      position: absolute;
+      top: 20px;
+      display: flex;
+      gap: 40px;
+      font-size: 1.1rem;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      z-index: 10;
+    }
+    .hud span { color: #39ff14; font-weight: bold; }
+    canvas {
+      border: 2px solid #4c1d95;
+      border-radius: 12px;
+      box-shadow: 0 0 40px rgba(124, 58, 237, 0.35);
+      background: radial-gradient(circle at center, #140b29 0%, #070310 100%);
+      cursor: crosshair;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(7, 3, 16, 0.8);
+      backdrop-filter: blur(4px);
+      z-index: 20;
+      transition: opacity 0.25s ease;
+    }
+    .overlay.hidden { opacity: 0; pointer-events: none; }
+    h1 {
+      font-size: 3.5rem;
+      letter-spacing: 6px;
+      background: linear-gradient(90deg, #39ff14, #a855f7, #f59e0b);
+      -webkit-background-clip: text;
+      color: transparent;
+      margin-bottom: 10px;
+    }
+    p { color: #c4b5fd; margin-bottom: 24px; font-size: 1rem; }
+    button {
+      padding: 14px 36px;
+      font-size: 1rem;
+      font-weight: bold;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #090514;
+      background: #39ff14;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 0 20px rgba(57, 255, 20, 0.5);
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+    button:hover {
+      transform: scale(1.05);
+      box-shadow: 0 0 30px rgba(57, 255, 20, 0.8);
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div>Score: <span id="score">0</span></div>
+    <div>Best: <span id="best">0</span></div>
+    <div>Combo: <span id="combo">x1</span></div>
+  </div>
+
+  <canvas id="game" width="800" height="550"></canvas>
+
+  <div class="overlay" id="overlay">
+    <h1 id="title">VOID HUNTER</h1>
+    <p id="subtitle">Move with WASD / Arrows or Mouse. Collect green cores. Dodge gold hazards.</p>
+    <button id="startBtn">Play</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const comboEl = document.getElementById('combo');
+    const overlay = document.getElementById('overlay');
+    const titleEl = document.getElementById('title');
+    const subtitleEl = document.getElementById('subtitle');
+    const startBtn = document.getElementById('startBtn');
+
+    let best = Number(localStorage.getItem('void_hunter_best') || 0);
+    bestEl.textContent = best;
+
+    let running = false;
+    let score = 0;
+    let combo = 1;
+    let comboTimer = 0;
+    let shake = 0;
+    let frame = 0;
+
+    const player = { x: canvas.width / 2, y: canvas.height / 2, r: 12, speed: 6, vx: 0, vy: 0 };
+    const keys = {};
+    let enemies = [];
+    let cores = [];
+    let particles = [];
+    let trail = [];
+
+    window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+    canvas.addEventListener('mousemove', e => {
+      if (!running) return;
+      const rect = canvas.getBoundingClientRect();
+      const tx = e.clientX - rect.left;
+      const ty = e.clientY - rect.top;
+      player.x += (tx - player.x) * 0.25;
+      player.y += (ty - player.y) * 0.25;
+    });
+
+    function spawnParticles(x, y, color, count = 16) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = Math.random() * 5 + 1.5;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 1,
+          color,
+          size: Math.random() * 3.5 + 1.5
+        });
+      }
+    }
+
+    function spawnEnemy() {
+      const side = Math.floor(Math.random() * 4);
+      let x, y;
+      if (side === 0) { x = Math.random() * canvas.width; y = -20; }
+      else if (side === 1) { x = canvas.width + 20; y = Math.random() * canvas.height; }
+      else if (side === 2) { x = Math.random() * canvas.width; y = canvas.height + 20; }
+      else { x = -20; y = Math.random() * canvas.height; }
+
+      const angle = Math.atan2(player.y - y, player.x - x);
+      const speed = 2.2 + Math.min(score * 0.015, 4.5) + Math.random() * 1.2;
+      enemies.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: 10 + Math.random() * 6 });
+    }
+
+    function spawnCore() {
+      cores.push({
+        x: 40 + Math.random() * (canvas.width - 80),
+        y: 40 + Math.random() * (canvas.height - 80),
+        r: 9,
+        pulse: 0
+      });
+    }
+
+    function resetGame() {
+      running = true;
+      score = 0;
+      combo = 1;
+      comboTimer = 0;
+      shake = 0;
+      frame = 0;
+      player.x = canvas.width / 2;
+      player.y = canvas.height / 2;
+      enemies = [];
+      cores = [];
+      particles = [];
+      trail = [];
+      spawnCore();
+      scoreEl.textContent = score;
+      comboEl.textContent = `x${combo}`;
+      overlay.classList.add('hidden');
+      loop();
+    }
+
+    function gameOver() {
+      running = false;
+      shake = 18;
+      spawnParticles(player.x, player.y, '#f59e0b', 40);
+      if (score > best) {
+        best = score;
+        localStorage.setItem('void_hunter_best', best);
+        bestEl.textContent = best;
+      }
+      titleEl.textContent = 'GAME OVER';
+      subtitleEl.textContent = `Final Score: ${score}  |  Best: ${best}`;
+      startBtn.textContent = 'Play Again';
+      overlay.classList.remove('hidden');
+    }
+
+    function update() {
+      frame++;
+      if (keys['w'] || keys['arrowup']) player.y -= player.speed;
+      if (keys['s'] || keys['arrowdown']) player.y += player.speed;
+      if (keys['a'] || keys['arrowleft']) player.x -= player.speed;
+      if (keys['d'] || keys['arrowright']) player.x += player.speed;
+
+      player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
+      player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
+
+      trail.push({ x: player.x, y: player.y, life: 1 });
+      if (trail.length > 14) trail.shift();
+      trail.forEach(t => t.life -= 0.08);
+
+      const spawnRate = Math.max(18, 48 - Math.floor(score / 15));
+      if (frame % spawnRate === 0) spawnEnemy();
+      if (cores.length < 1) spawnCore();
+
+      if (comboTimer > 0) {
+        comboTimer--;
+        if (comboTimer === 0) {
+          combo = 1;
+          comboEl.textContent = `x${combo}`;
+        }
+      }
+
+      enemies.forEach(e => {
+        e.x += e.vx;
+        e.y += e.vy;
+        const dist = Math.hypot(player.x - e.x, player.y - e.y);
+        if (dist < player.r + e.r - 2) gameOver();
+      });
+      enemies = enemies.filter(e => e.x > -60 && e.x < canvas.width + 60 && e.y > -60 && e.y < canvas.height + 60);
+
+      cores.forEach((c, i) => {
+        c.pulse += 0.1;
+        const dist = Math.hypot(player.x - c.x, player.y - c.y);
+        if (dist < player.r + c.r + 4) {
+          score += 10 * combo;
+          combo = Math.min(combo + 1, 8);
+          comboTimer = 180;
+          shake = 6;
+          scoreEl.textContent = score;
+          comboEl.textContent = `x${combo}`;
+          spawnParticles(c.x, c.y, '#39ff14', 22);
+          cores.splice(i, 1);
+          spawnCore();
+        }
+      });
+
+      particles.forEach(p => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 0.03;
+      });
+      particles = particles.filter(p => p.life > 0);
+      if (shake > 0) shake *= 0.85;
+    }
+
+    function draw() {
+      ctx.save();
+      if (shake > 0.5) {
+        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+      }
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Subtle grid
+      ctx.strokeStyle = 'rgba(139, 92, 246, 0.08)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+      for (let y = 0; y < canvas.height; y += 40) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+      }
+
+      // Player trail
+      trail.forEach((t, i) => {
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, player.r * (i / trail.length), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(168, 85, 247, ${t.life * 0.35})`;
+        ctx.fill();
+      });
+
+      // Cores
+      cores.forEach(c => {
+        const r = c.r + Math.sin(c.pulse) * 2.5;
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = '#39ff14';
+        ctx.fillStyle = '#39ff14';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Enemies
+      enemies.forEach(e => {
+        ctx.shadowBlur = 14;
+        ctx.shadowColor = '#f59e0b';
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Player
+      ctx.shadowBlur = 20;
+      ctx.shadowColor = '#a855f7';
+      ctx.fillStyle = '#e9d5ff';
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Particles
+      particles.forEach(p => {
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = p.color;
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function loop() {
+      if (!running) return;
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener('click', resetGame);
+    draw();
+  </script>
+</body>
+</html>
